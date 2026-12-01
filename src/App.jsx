@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Eye,
   EyeOff,
+  FileUser,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -216,6 +217,7 @@ function App() {
           <Route path="transactions" element={<TransactionsPage />} />
           <Route path="tiers" element={<TransactionTiersPage />} />
           <Route path="support" element={<SupportPage />} />
+          <Route path="name-changes" element={<NameChangeRequestsPage />} />
           <Route path="activity" element={<ActivityPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
@@ -372,6 +374,7 @@ function AdminLayout({ session, onLogout }) {
     { to: '/transactions', label: 'Transactions', icon: Activity },
     { to: '/tiers', label: 'Transaction tiers', icon: SlidersHorizontal },
     { to: '/support', label: 'Support', icon: Ticket },
+    { to: '/name-changes', label: 'Name corrections', icon: FileUser },
     { to: '/activity', label: 'Activity log', icon: ClipboardList },
     { to: '/settings', label: 'Settings', icon: Settings2 },
   ];
@@ -1139,17 +1142,35 @@ function UserDetailPage() {
 function KYCPage() {
   const session = useOutletContext();
   const [requests, setRequests] = useState([]);
+  const [tierDeposits, setTierDeposits] = useState([]);
   const [stats, setStats] = useState({ pending: 0, verified: 0, rejected: 0 });
   const [loading, setLoading] = useState(true);
+  const [tierDepositsLoading, setTierDepositsLoading] = useState(true);
   const [status, setStatus] = useState('pending');
   const [reviewNotes, setReviewNotes] = useState({});
   const [evidenceChecks, setEvidenceChecks] = useState({});
   const [verificationChecks, setVerificationChecks] = useState({});
   const [verificationProviders, setVerificationProviders] = useState({});
   const [verificationReferences, setVerificationReferences] = useState({});
+  const [depositReviewNotes, setDepositReviewNotes] = useState({});
+  const [depositConfirmations, setDepositConfirmations] = useState({});
   const [pendingActionId, setPendingActionId] = useState('');
   const [error, setError] = useState('');
+  const [depositError, setDepositError] = useState('');
   const [message, setMessage] = useState('');
+
+  const loadTierDeposits = () => {
+    setTierDepositsLoading(true);
+    fetchAdminData('operations/tier-deposits')
+      .then((payload) => {
+        setTierDeposits(payload.deposits || []);
+        setDepositError('');
+      })
+      .catch((fetchError) => {
+        setDepositError(fetchError.message || 'Unable to load deposits awaiting tier review.');
+      })
+      .finally(() => setTierDepositsLoading(false));
+  };
 
   useEffect(() => {
     let active = true;
@@ -1168,11 +1189,60 @@ function KYCPage() {
       .finally(() => {
         if (active) setLoading(false);
       });
-
     return () => {
       active = false;
     };
   }, [status]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAdminData('operations/tier-deposits')
+      .then((payload) => {
+        if (active) {
+          setTierDeposits(payload.deposits || []);
+          setDepositError('');
+        }
+      })
+      .catch((fetchError) => {
+        if (active) setDepositError(fetchError.message || 'Unable to load deposits awaiting tier review.');
+      })
+      .finally(() => {
+        if (active) setTierDepositsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const creditTierDeposit = async (deposit) => {
+    const note = (depositReviewNotes[deposit.id] || '').trim();
+    if (note.length < 3 || !depositConfirmations[deposit.id]) {
+      setDepositError('Confirm the successful payment in Paystack and enter a review note before crediting.');
+      return;
+    }
+
+    setPendingActionId(deposit.id);
+    setDepositError('');
+    setMessage('');
+    try {
+      const payload = await fetchAdminData(
+        `operations/tier-deposits/${encodeURIComponent(deposit.id)}/credit`,
+        {
+          method: 'POST',
+          body: { paymentConfirmed: true, note },
+        },
+      );
+      setTierDeposits((current) => current.filter((item) => item.id !== deposit.id));
+      setDepositReviewNotes((current) => ({ ...current, [deposit.id]: '' }));
+      setDepositConfirmations((current) => ({ ...current, [deposit.id]: false }));
+      setMessage(payload.message || 'The reviewed deposit has been credited.');
+    } catch (actionError) {
+      setDepositError(actionError.message || 'Unable to credit this deposit.');
+    } finally {
+      setPendingActionId('');
+    }
+  };
 
   const handleReview = async (request, decision) => {
     const note = (reviewNotes[request.id] || '').trim();
@@ -1267,6 +1337,78 @@ function KYCPage() {
       <p className="review-disclaimer">
         Before approving, verify the checks through your approved secure provider and record its name and reference. This queue does not run BVN/NIN checks or store identity documents; the displayed name and date of birth are not proof of identity.
       </p>
+
+      <section className="tier-deposit-review">
+        <div className="panel-header">
+          <div>
+            <h3>Deposits held for limit review</h3>
+            <p className="section-note">Confirm the Paystack payment before crediting a deposit held above the customer’s current tier limits.</p>
+          </div>
+          <button type="button" className="secondary-button" onClick={loadTierDeposits}>
+            <RefreshCw size={16} />
+            <span>Refresh</span>
+          </button>
+        </div>
+        {depositError ? <div className="error-banner inline-error" role="alert">{depositError}</div> : null}
+        {tierDepositsLoading ? <div className="state-box">Loading held deposits…</div> : null}
+        {!tierDepositsLoading && tierDeposits.length === 0 ? (
+          <div className="empty-state">No deposits are awaiting tier review.</div>
+        ) : null}
+        {tierDeposits.length > 0 ? (
+          <div className="review-list">
+            {tierDeposits.map((deposit) => (
+              <article key={deposit.id} className="review-card">
+                <div className="review-card-heading">
+                  <div>
+                    <h4>{formatCurrency(deposit.amount)} · Deposit review</h4>
+                    <p>{deposit.user?.name || 'Account unavailable'} · {deposit.user?.email || 'No email'} · {formatDateTime(deposit.createdAt)}</p>
+                  </div>
+                  <span className="status-pill warning">Held</span>
+                </div>
+                <dl className="review-details">
+                  <div><dt>Payment reference</dt><dd>{deposit.reference}</dd></div>
+                  <div><dt>Limit review</dt><dd>{deposit.reason}</dd></div>
+                </dl>
+                <div className="review-form">
+                  <label className="field-wrap">
+                    <span className="field-label"><strong>Reviewer note</strong></span>
+                    <textarea
+                      value={depositReviewNotes[deposit.id] || ''}
+                      maxLength={500}
+                      placeholder="Record the payment confirmation and review decision"
+                      onChange={(event) => setDepositReviewNotes((current) => ({
+                        ...current,
+                        [deposit.id]: event.target.value,
+                      }))}
+                    />
+                  </label>
+                  <label className="evidence-confirmation">
+                    <input
+                      type="checkbox"
+                      checked={!!depositConfirmations[deposit.id]}
+                      onChange={(event) => setDepositConfirmations((current) => ({
+                        ...current,
+                        [deposit.id]: event.target.checked,
+                      }))}
+                    />
+                    <span>I confirmed this successful payment in Paystack and reviewed the limit exception.</span>
+                  </label>
+                  <div className="page-actions">
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={pendingActionId === deposit.id}
+                      onClick={() => void creditTierDeposit(deposit)}
+                    >
+                      {pendingActionId === deposit.id ? 'Crediting…' : 'Confirm and credit deposit'}
+                    </button>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : null}
+      </section>
 
       <div className="summary-strip">
         {[
@@ -1753,6 +1895,166 @@ function SupportPage() {
                   {pendingActionId === ticket.id ? 'Saving…' : 'Save update'}
                 </button>
               </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NameChangeRequestsPage() {
+  const [requests, setRequests] = useState([]);
+  const [stats, setStats] = useState({ pending: 0, approved: 0, rejected: 0 });
+  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState('pending');
+  const [noteDrafts, setNoteDrafts] = useState({});
+  const [identityChecks, setIdentityChecks] = useState({});
+  const [pendingActionId, setPendingActionId] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetchAdminData(`operations/name-change-requests?status=${statusFilter}`)
+      .then((payload) => {
+        if (active) {
+          setRequests(payload.requests || []);
+          setStats(payload.stats || { pending: 0, approved: 0, rejected: 0 });
+          setError('');
+        }
+      })
+      .catch((fetchError) => {
+        if (active) setError(fetchError.message || 'Unable to load name-correction requests.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [statusFilter]);
+
+  const reviewRequest = async (request, decision) => {
+    const note = (noteDrafts[request.id] || '').trim();
+    if (note.length < 3) {
+      setError('Add a meaningful review note of at least 3 characters.');
+      return;
+    }
+    if (decision === 'approved' && !identityChecks[request.id]) {
+      setError('Confirm that the requested name was checked through an approved identity-verification process before approving.');
+      return;
+    }
+
+    setPendingActionId(request.id);
+    setError('');
+    setMessage('');
+    try {
+      const payload = await fetchAdminData(`operations/name-change-requests/${encodeURIComponent(request.id)}`, {
+        method: 'PATCH',
+        body: { decision, note, identityConfirmed: decision === 'approved' && identityChecks[request.id] === true },
+      });
+      setMessage(payload.message);
+      setNoteDrafts((current) => ({ ...current, [request.id]: '' }));
+      setIdentityChecks((current) => ({ ...current, [request.id]: false }));
+      setRequests((current) => (
+        statusFilter !== 'all'
+          ? current.filter((item) => item.id !== request.id)
+          : current.map((item) => (item.id === request.id ? { ...item, ...payload.request } : item))
+      ));
+      setStats((current) => ({
+        ...current,
+        pending: Math.max(0, current.pending - 1),
+        [decision]: current[decision] + 1,
+      }));
+    } catch (actionError) {
+      setError(actionError.message || 'Unable to review this name-correction request.');
+    } finally {
+      setPendingActionId('');
+    }
+  };
+
+  if (loading) return <div className="state-box">Loading name-correction requests…</div>;
+
+  return (
+    <div className="panel">
+      <div className="panel-header">
+        <div>
+          <h3>Name-correction requests</h3>
+          <p className="section-note">Approval updates the customer’s account name. Verify identity through an approved process; this app does not collect identity documents.</p>
+        </div>
+        <label className="filter-field">
+          <span>Status</span>
+          <select value={statusFilter} onChange={(event) => {
+            setLoading(true);
+            setStatusFilter(event.target.value);
+          }}>
+            <option value="pending">Pending</option>
+            <option value="approved">Approved</option>
+            <option value="rejected">Rejected</option>
+            <option value="all">All requests</option>
+          </select>
+        </label>
+      </div>
+
+      {error ? <div className="error-banner inline-error" role="alert">{error}</div> : null}
+      {message ? <p className="success-message" role="status">{message}</p> : null}
+
+      <div className="summary-strip">
+        <div className="summary-pill"><span>Pending</span><strong>{stats.pending}</strong></div>
+        <div className="summary-pill"><span>Approved</span><strong>{stats.approved}</strong></div>
+        <div className="summary-pill"><span>Rejected</span><strong>{stats.rejected}</strong></div>
+      </div>
+
+      {requests.length === 0 ? (
+        <div className="empty-state">No name-correction requests match this status.</div>
+      ) : (
+        <div className="review-list">
+          {requests.map((request) => (
+            <article key={request.id} className="review-card">
+              <div className="review-card-heading">
+                <div>
+                  <h4>{request.user?.name || 'Unknown user'} · {request.user?.email || 'No email'}</h4>
+                  <p>Submitted {formatDate(request.createdAt)}</p>
+                </div>
+                <span className={`status-pill ${getStatusTone(request.status)}`}>{normalizeRole(request.status)}</span>
+              </div>
+              <div className="support-meta">
+                <span>Current account name: <strong>{request.currentName}</strong></span>
+                <span>Requested legal name: <strong>{request.requestedName}</strong></span>
+              </div>
+              <p className="support-message">{request.reason}</p>
+              {request.reviewNote ? <p className="section-note">Review note: {request.reviewNote}</p> : null}
+              {request.status === 'pending' ? (
+                <div className="review-form">
+                  <label className="field-wrap">
+                    <span className="field-label"><strong>Administrator review note</strong></span>
+                    <textarea
+                      value={noteDrafts[request.id] || ''}
+                      maxLength={1000}
+                      required
+                      placeholder="Record the decision and what was checked"
+                      onChange={(event) => setNoteDrafts((current) => ({ ...current, [request.id]: event.target.value }))}
+                    />
+                  </label>
+                  <label className="field-wrap">
+                    <span className="field-label">
+                      <input
+                        checked={identityChecks[request.id] || false}
+                        onChange={(event) => setIdentityChecks((current) => ({ ...current, [request.id]: event.target.checked }))}
+                        type="checkbox"
+                      />
+                      I confirmed this requested name through an approved identity-verification process.
+                    </span>
+                  </label>
+                  <div className="page-actions">
+                    <button className="primary-button" disabled={pendingActionId === request.id} onClick={() => reviewRequest(request, 'approved')} type="button">
+                      {pendingActionId === request.id ? 'Saving…' : 'Approve and update account name'}
+                    </button>
+                    <button className="secondary-button" disabled={pendingActionId === request.id} onClick={() => reviewRequest(request, 'rejected')} type="button">Reject request</button>
+                  </div>
+                </div>
+              ) : null}
             </article>
           ))}
         </div>
