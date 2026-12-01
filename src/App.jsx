@@ -1149,17 +1149,35 @@ function UserDetailPage() {
 function KYCPage() {
   const session = useOutletContext();
   const [requests, setRequests] = useState([]);
+  const [tierDeposits, setTierDeposits] = useState([]);
   const [stats, setStats] = useState({ pending: 0, verified: 0, rejected: 0 });
   const [loading, setLoading] = useState(true);
+  const [tierDepositsLoading, setTierDepositsLoading] = useState(true);
   const [status, setStatus] = useState('pending');
   const [reviewNotes, setReviewNotes] = useState({});
   const [evidenceChecks, setEvidenceChecks] = useState({});
   const [verificationChecks, setVerificationChecks] = useState({});
   const [verificationProviders, setVerificationProviders] = useState({});
   const [verificationReferences, setVerificationReferences] = useState({});
+  const [depositReviewNotes, setDepositReviewNotes] = useState({});
+  const [depositConfirmations, setDepositConfirmations] = useState({});
   const [pendingActionId, setPendingActionId] = useState('');
   const [error, setError] = useState('');
+  const [depositError, setDepositError] = useState('');
   const [message, setMessage] = useState('');
+
+  const loadTierDeposits = () => {
+    setTierDepositsLoading(true);
+    fetchAdminData('operations/tier-deposits')
+      .then((payload) => {
+        setTierDeposits(payload.deposits || []);
+        setDepositError('');
+      })
+      .catch((fetchError) => {
+        setDepositError(fetchError.message || 'Unable to load deposits awaiting tier review.');
+      })
+      .finally(() => setTierDepositsLoading(false));
+  };
 
   useEffect(() => {
     let active = true;
@@ -1178,11 +1196,60 @@ function KYCPage() {
       .finally(() => {
         if (active) setLoading(false);
       });
-
     return () => {
       active = false;
     };
   }, [status]);
+
+  useEffect(() => {
+    let active = true;
+    fetchAdminData('operations/tier-deposits')
+      .then((payload) => {
+        if (active) {
+          setTierDeposits(payload.deposits || []);
+          setDepositError('');
+        }
+      })
+      .catch((fetchError) => {
+        if (active) setDepositError(fetchError.message || 'Unable to load deposits awaiting tier review.');
+      })
+      .finally(() => {
+        if (active) setTierDepositsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const creditTierDeposit = async (deposit) => {
+    const note = (depositReviewNotes[deposit.id] || '').trim();
+    if (note.length < 3 || !depositConfirmations[deposit.id]) {
+      setDepositError('Confirm the successful payment in Paystack and enter a review note before crediting.');
+      return;
+    }
+
+    setPendingActionId(deposit.id);
+    setDepositError('');
+    setMessage('');
+    try {
+      const payload = await fetchAdminData(
+        `operations/tier-deposits/${encodeURIComponent(deposit.id)}/credit`,
+        {
+          method: 'POST',
+          body: { paymentConfirmed: true, note },
+        },
+      );
+      setTierDeposits((current) => current.filter((item) => item.id !== deposit.id));
+      setDepositReviewNotes((current) => ({ ...current, [deposit.id]: '' }));
+      setDepositConfirmations((current) => ({ ...current, [deposit.id]: false }));
+      setMessage(payload.message || 'The reviewed deposit has been credited.');
+    } catch (actionError) {
+      setDepositError(actionError.message || 'Unable to credit this deposit.');
+    } finally {
+      setPendingActionId('');
+    }
+  };
 
   const handleReview = async (request, decision) => {
     const note = (reviewNotes[request.id] || '').trim();
@@ -1277,6 +1344,78 @@ function KYCPage() {
       <p className="review-disclaimer">
         Before approving, verify the checks through your approved secure provider and record its name and reference. This queue does not run BVN/NIN checks or store identity documents; the displayed name and date of birth are not proof of identity.
       </p>
+
+      <section className="tier-deposit-review">
+        <div className="panel-header">
+          <div>
+            <h3>Deposits held for limit review</h3>
+            <p className="section-note">Confirm the Paystack payment before crediting a deposit held above the customer’s current tier limits.</p>
+          </div>
+          <button type="button" className="secondary-button" onClick={loadTierDeposits}>
+            <RefreshCw size={16} />
+            <span>Refresh</span>
+          </button>
+        </div>
+        {depositError ? <div className="error-banner inline-error" role="alert">{depositError}</div> : null}
+        {tierDepositsLoading ? <div className="state-box">Loading held deposits…</div> : null}
+        {!tierDepositsLoading && tierDeposits.length === 0 ? (
+          <div className="empty-state">No deposits are awaiting tier review.</div>
+        ) : null}
+        {tierDeposits.length > 0 ? (
+          <div className="review-list">
+            {tierDeposits.map((deposit) => (
+              <article key={deposit.id} className="review-card">
+                <div className="review-card-heading">
+                  <div>
+                    <h4>{formatCurrency(deposit.amount)} · Deposit review</h4>
+                    <p>{deposit.user?.name || 'Account unavailable'} · {deposit.user?.email || 'No email'} · {formatDateTime(deposit.createdAt)}</p>
+                  </div>
+                  <span className="status-pill warning">Held</span>
+                </div>
+                <dl className="review-details">
+                  <div><dt>Payment reference</dt><dd>{deposit.reference}</dd></div>
+                  <div><dt>Limit review</dt><dd>{deposit.reason}</dd></div>
+                </dl>
+                <div className="review-form">
+                  <label className="field-wrap">
+                    <span className="field-label"><strong>Reviewer note</strong></span>
+                    <textarea
+                      value={depositReviewNotes[deposit.id] || ''}
+                      maxLength={500}
+                      placeholder="Record the payment confirmation and review decision"
+                      onChange={(event) => setDepositReviewNotes((current) => ({
+                        ...current,
+                        [deposit.id]: event.target.value,
+                      }))}
+                    />
+                  </label>
+                  <label className="evidence-confirmation">
+                    <input
+                      type="checkbox"
+                      checked={!!depositConfirmations[deposit.id]}
+                      onChange={(event) => setDepositConfirmations((current) => ({
+                        ...current,
+                        [deposit.id]: event.target.checked,
+                      }))}
+                    />
+                    <span>I confirmed this successful payment in Paystack and reviewed the limit exception.</span>
+                  </label>
+                  <div className="page-actions">
+                    <button
+                      type="button"
+                      className="primary-button"
+                      disabled={pendingActionId === deposit.id}
+                      onClick={() => void creditTierDeposit(deposit)}
+                    >
+                      {pendingActionId === deposit.id ? 'Crediting…' : 'Confirm and credit deposit'}
+                    </button>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : null}
+      </section>
 
       <div className="summary-strip">
         {[

@@ -1552,6 +1552,18 @@ td {
   margin-top: 16px;
 }
 
+.tier-deposit-review {
+  margin: 20px 0 24px;
+  padding: 16px;
+  border: 1px solid rgba(10, 92, 61, 0.12);
+  border-radius: 16px;
+  background: rgba(247, 250, 247, 0.9);
+}
+
+.tier-deposit-review .panel-header {
+  margin-bottom: 12px;
+}
+
 .review-card {
   padding: 18px;
   border: 1px solid rgba(10, 92, 61, 0.12);
