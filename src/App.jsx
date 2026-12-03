@@ -2190,7 +2190,7 @@ function TransactionTiersPage() {
         <div className="panel-header">
           <div>
             <h3>Tier limits</h3>
-            <p className="section-note">Amounts are in Nigerian naira. Limits are per transaction, UTC day, and UTC month.</p>
+            <p className="section-note">Withdrawal limits are per transaction, UTC day, and UTC month. Deposits have no tier-based cap; platform and payment-provider limits still apply.</p>
           </div>
           <span className="status-pill neutral">{isSuperAdmin ? 'Super admin controls' : 'Read only'}</span>
         </div>
@@ -2206,31 +2206,38 @@ function TransactionTiersPage() {
                   {tier.level === 0 ? <span className="status-pill warning">Unverified</span> : null}
                 </div>
                 {['deposit', 'withdrawal'].map((operation) => (
-                  <fieldset className="tier-limit-fields" key={operation} disabled={!isSuperAdmin || savingPolicy}>
-                    <legend>{operation === 'deposit' ? 'Deposits' : 'Withdrawals'}</legend>
-                    {[
-                      ['perTransaction', 'Per transaction'],
-                      ['perDay', 'Per day'],
-                      ['perMonth', 'Per month'],
-                    ].map(([limitName, label]) => (
-                      <label key={limitName}>
-                        <span>{label}</span>
-                        <div className="tier-money-input">
-                          <span>₦</span>
-                          <input
-                            type="number"
-                            min="0"
-                            max="100000000"
-                            step="1"
-                            value={tier[operation][limitName]}
-                            onChange={(event) => updateLimit(tier.level, operation, limitName, event.target.value)}
-                            disabled={tier.level === 0 && operation === 'withdrawal'}
-                            required
-                          />
-                        </div>
-                      </label>
-                    ))}
-                  </fieldset>
+                  operation === 'deposit' ? (
+                    <fieldset className="tier-limit-fields" key={operation} disabled>
+                      <legend>Deposits</legend>
+                      <p className="tier-permission-note">No tier-based deposit cap applies. Platform and payment-provider limits remain.</p>
+                    </fieldset>
+                  ) : (
+                    <fieldset className="tier-limit-fields" key={operation} disabled={!isSuperAdmin || savingPolicy}>
+                      <legend>Withdrawals</legend>
+                      {[
+                        ['perTransaction', 'Per transaction'],
+                        ['perDay', 'Per day'],
+                        ['perMonth', 'Per month'],
+                      ].map(([limitName, label]) => (
+                        <label key={limitName}>
+                          <span>{label}</span>
+                          <div className="tier-money-input">
+                            <span>₦</span>
+                            <input
+                              type="number"
+                              min="0"
+                              max="100000000"
+                              step="1"
+                              value={tier[operation][limitName]}
+                              onChange={(event) => updateLimit(tier.level, operation, limitName, event.target.value)}
+                              disabled={tier.level === 0 && operation === 'withdrawal'}
+                              required
+                            />
+                          </div>
+                        </label>
+                      ))}
+                    </fieldset>
+                  )
                 ))}
               </article>
             ))}
